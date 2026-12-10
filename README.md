@@ -20,7 +20,7 @@
 ## 使用方式
 
 ```bash
-# 圖形介面版（支援 .docx / .odt、固定 RCUV1 神版、可開關各項檢查與自訂輸出後綴／資料夾，預設輸出 *-chked.*）
+# 圖形介面版（Windows Word 同工專用：支援 .docx、固定 RCUV1 神版、自適應 4K 縮放，預設輸出 *-chked.docx；需安裝 customtkinter）
 python3 gui.py
 
 # 檢查單一檔案（輸出 劇本-approved.docx，帶 LibreOffice 批註）

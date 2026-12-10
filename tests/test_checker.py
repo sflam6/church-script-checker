@@ -367,7 +367,7 @@ class TestDocxAndOdtIntegration(unittest.TestCase):
         try:
             import gui
         except ModuleNotFoundError as exc:
-            if exc.name == "_tkinter":
+            if exc.name in ("_tkinter", "customtkinter"):
                 return
             raise
         self.assertEqual(gui.BIBLE_VERSION, "RCUV1")
@@ -453,22 +453,20 @@ class TestDocxAndOdtIntegration(unittest.TestCase):
             import gui  # type: ignore[import-not-found]
             ctx = mock.nullcontext()
         except ModuleNotFoundError as exc:
-            if exc.name != "_tkinter":
+            if exc.name not in ("_tkinter", "customtkinter"):
                 raise
             tk_stub = types.ModuleType("tkinter")
-            for sub in ("filedialog", "font", "messagebox", "scrolledtext", "ttk"):
+            for sub in ("filedialog", "messagebox"):
                 setattr(tk_stub, sub, types.ModuleType(f"tkinter.{sub}"))
-            tk_stub.Tk = object  # type: ignore[attr-defined]
-            tk_stub.Event = object  # type: ignore[attr-defined]
+            ctk_stub = types.ModuleType("customtkinter")
+            ctk_stub.CTk = object  # type: ignore[attr-defined]
             ctx = mock.patch.dict(
                 sys.modules,
                 {
                     "tkinter": tk_stub,
                     "tkinter.filedialog": tk_stub.filedialog,
-                    "tkinter.font": tk_stub.font,
                     "tkinter.messagebox": tk_stub.messagebox,
-                    "tkinter.scrolledtext": tk_stub.scrolledtext,
-                    "tkinter.ttk": tk_stub.ttk,
+                    "customtkinter": ctk_stub,
                 },
             )
 
@@ -476,30 +474,39 @@ class TestDocxAndOdtIntegration(unittest.TestCase):
             gui = importlib.import_module("gui")
             self.assertEqual(gui.BIBLE_VERSION, "RCUV1")
             self.assertEqual(gui.OUTPUT_SUFFIX, "-chked")
+            self.assertEqual(gui.SUPPORTED_EXTS, {".docx"})
             self.assertEqual(gui.normalize_output_suffix(""), "-chked")
             self.assertEqual(gui.normalize_output_suffix("reviewed"), "-reviewed")
             self.assertEqual(gui.normalize_output_suffix(".checked"), ".checked")
             with self.assertRaises(ValueError):
                 gui.normalize_output_suffix("bad/name")
 
+            # Adaptive scaling for 4K / Wine (reports 96 DPI -> 1.0) vs OS HiDPI (2.0)
+            self.assertAlmostEqual(gui.compute_adaptive_scale("自動", 1920, 1080, 1.0), 1.0)
+            self.assertAlmostEqual(gui.compute_adaptive_scale("自動", 3840, 2160, 1.0), 2.0)
+            self.assertAlmostEqual(gui.compute_adaptive_scale("自動", 3840, 2160, 2.0), 1.0)
+            self.assertAlmostEqual(gui.compute_adaptive_scale("150%", 3840, 2160, 1.0), 1.5)
+
             with tempfile.TemporaryDirectory() as tmp:
                 td = Path(tmp)
                 (td / "a.docx").write_text("", encoding="utf-8")
                 (td / "b.odt").write_text("", encoding="utf-8")
+                (td / "c.docx").write_text("", encoding="utf-8")
                 (td / "a-chked.docx").write_text("", encoding="utf-8")
-                (td / "b-reviewed.odt").write_text("", encoding="utf-8")
+                (td / "c-reviewed.docx").write_text("", encoding="utf-8")
                 (td / "~$temp.docx").write_text("", encoding="utf-8")
-                (td / ".~lock.b.odt#").write_text("", encoding="utf-8")
 
-                scripts = gui.collect_scripts_from_folder(td, extra_suffix="reviewed")
-                self.assertEqual([p.name for p in scripts], ["a.docx", "b.odt"])
-                docx_only = gui.collect_docx_from_folder(td)
-                self.assertEqual([p.name for p in docx_only], ["a.docx"])
+                docx_only = gui.collect_docx_from_folder(td, extra_suffix="reviewed")
+                self.assertEqual([p.name for p in docx_only], ["a.docx", "c.docx"])
 
                 out_same = gui.resolve_output_path(td / "a.docx", suffix="chked")
                 self.assertEqual(out_same, td / "a-chked.docx")
-                out_custom = gui.resolve_output_path(td / "b.odt", suffix="-final", output_dir=td / "out")
-                self.assertEqual(out_custom, td / "out" / "b-final.odt")
+                out_custom = gui.resolve_output_path(td / "a.docx", suffix="-final", output_dir=td / "out")
+                self.assertEqual(out_custom, td / "out" / "a-final.docx")
+
+                prefs_file = td / "prefs.json"
+                gui.save_ui_prefs({"scale": "150%"}, prefs_file)
+                self.assertEqual(gui.load_ui_prefs(prefs_file), {"scale": "150%"})
 
 
 if __name__ == "__main__":

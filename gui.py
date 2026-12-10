@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Desktop GUI for checking .docx / .odt church scripts (RCUV1 神版 only)."""
+"""Modern desktop GUI for ordinary Windows Word users (.docx only, fixed RCUV1 神版)."""
 
 from __future__ import annotations
 
 from collections import Counter
+import json
 import os
 from pathlib import Path
 import queue
 import subprocess
 import sys
 import threading
-import tkinter as tk
-from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox
 from typing import Optional
+
+import customtkinter as ctk
 
 from checker.cantonese import CantoneseChecker
 from checker.models import DocumentReport
@@ -22,10 +24,19 @@ from script_check import process_file
 
 OUTPUT_SUFFIX = "-chked"
 BIBLE_VERSION = "RCUV1"
-SUPPORTED_EXTS = {".docx", ".odt"}
+SUPPORTED_EXTS = {".docx"}
 DEFAULT_SUFFIX_CHOICES = ("-chked", "-approved", ".checked")
 _KNOWN_OUTPUT_SUFFIXES = ("-chked", "-approved", ".checked")
 _INVALID_SUFFIX_CHARS = set('<>:"/\\|?*')
+
+SCALE_CHOICES = ("自動", "100%", "125%", "150%", "175%", "200%")
+_SCALE_VALUES = {
+    "100%": 1.0,
+    "125%": 1.25,
+    "150%": 1.5,
+    "175%": 1.75,
+    "200%": 2.0,
+}
 
 _CATEGORY_LABELS = {
     "verse": "經文核對",
@@ -33,23 +44,98 @@ _CATEGORY_LABELS = {
     "punctuation": "全形標點",
 }
 
-_HELP_TEXT = """【一分鐘快速上手】
-1. 加入講稿：按「加入檔案...」或「加入資料夾...」，可選取多份 Word（.docx）或 LibreOffice（.odt）講稿。
-2. 確認檢查項目：系統固定使用《和合本修訂版》神版（RCUV1）核對經文，您可依需要開關經文、粵語、標點檢查及自動修訂。
-3. 開始檢查：完成後不會覆蓋原檔，而是產生帶有「批註」與「追蹤修訂」的新檔（預設檔名為 原檔名-chked.docx / .odt）。
+_PALETTE = {
+    "bg": "#F3F5F9",
+    "card": "#FFFFFF",
+    "card_border": "#E2E8F0",
+    "subtle_bg": "#F8FAFC",
+    "text": "#0F172A",
+    "muted": "#64748B",
+    "primary": "#2563EB",
+    "primary_hover": "#1D4ED8",
+    "secondary": "#E2E8F0",
+    "secondary_hover": "#CBD5E1",
+    "danger_text": "#DC2626",
+    "success_bg": "#ECFDF5",
+    "success_border": "#A7F3D0",
+    "success_text": "#065F46",
+    "warn_bg": "#FFFBEB",
+    "warn_border": "#FDE68A",
+    "warn_text": "#92400E",
+    "error_bg": "#FEF2F2",
+    "error_border": "#FECACA",
+    "error_text": "#991B1B",
+}
 
-【如何處理「追蹤修訂」與「批註」？】
-• 自動修正（追蹤修訂）：粵語常見錯別字及全形標點會直接套用修改，並以「追蹤修訂」記錄。
-  - 在 Microsoft Word：於上方「校閱」分頁可逐項按「接受」或「拒絕」。
-  - 在 LibreOffice Writer：於「編輯 → 追蹤修訂」可逐項接受或拒絕修改；若某處屬於書面語而不應改動，按「拒絕變更」即可一鍵還原。
-• 批註（Comments）：經文差異、不確定引文對照及粵語修改原因會附在右側批註欄，審閱完畢後可刪除批註。
+_HELP_TEXT = """【三步驟輕鬆檢查 Word 講稿】
+1. 加入講稿：按「+ 加入檔案」或「+ 加入資料夾」，選取一份或多份 Microsoft Word（.docx）講稿。
+2. 確認項目：工具固定使用《和合本修訂版》神版（RCUV1）核對經文，並預設自動修正粵語錯別字及中文全形標點。
+3. 開始檢查：檢查後不會修改原檔，而是在旁另存一份新檔（預設檔名為「原檔名-chked.docx」）。
 
-【常見選項說明】
+【如何在 Microsoft Word 檢視與處理結果？】
+• 自動改字（追蹤修訂）：
+  粵語錯別字與全形標點會直接套用修改，並以 Word「追蹤修訂」記錄。
+  打開 *-chked.docx 後，點選 Word 上方「校閱」分頁，即可逐項按「接受」或「拒絕」（若某處屬書面語而不應改動，按「拒絕」即可一鍵還原）。
+• 批註（註解）：
+  經文差異、標準經文對照及粵語修改原因會附在右側批註欄，審閱完畢後可刪除批註。
+
+【進階設定說明】
 • 經文「嚴謹模式」：
-  - 關閉（預設，建議）：除了標出經文錯字，遇到未加引號或格式較自由的經文引用時，也會附上 RCUV1 原文方便人工核對。
-  - 開啟：只在確定有誤或找不到出處時才加批註，畫面較精簡。
-• 離線模式：不連線至香港聖經公會網站（rcuv.hkbs.org.hk），只使用本機先前已快取的經文。
-• 輸出檔名後綴：決定新檔名結尾（預設 -chked，例如 講稿.docx 會儲存為 講稿-chked.docx）。"""
+  關閉（預設）時，遇到未加引號或格式較自由的經文引用，會附上 RCUV1 原文方便人工核對；開啟後則只在確定出錯時才加批註。
+• 離線模式：
+  不連線至香港聖經公會網站（rcuv.hkbs.org.hk），只使用本機先前已快取的經文。
+• 畫面太小／太大？
+  可在視窗右上角切換「縮放」倍率（如 150%、175%、200%），設定會自動記住。"""
+
+
+def _prefs_file_path() -> Path:
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        base = Path(os.environ["LOCALAPPDATA"]) / "church-script-checker"
+    else:
+        base = Path.home() / ".config" / "church-script-checker"
+    return base / "ui_prefs.json"
+
+
+def load_ui_prefs(prefs_path: Optional[Path] = None) -> dict[str, str]:
+    path = prefs_path or _prefs_file_path()
+    try:
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items()}
+    except Exception:
+        pass
+    return {}
+
+
+def save_ui_prefs(prefs: dict[str, str], prefs_path: Optional[Path] = None) -> None:
+    path = prefs_path or _prefs_file_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(prefs, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def compute_adaptive_scale(
+    choice: str,
+    screen_width: int,
+    screen_height: int,
+    dpi_scale: float,
+) -> float:
+    """Compute extra widget/window scaling multiplier without double-scaling OS HiDPI."""
+    safe_dpi = max(1.0, float(dpi_scale))
+    if choice in _SCALE_VALUES:
+        desired_total = _SCALE_VALUES[choice]
+        return max(0.85, min(2.6, desired_total / safe_dpi))
+
+    # "自動": on 4K / QHD displays where OS or Wine still reports ~96 DPI (dpi_scale ~ 1.0),
+    # boost scaling proportionally to screen dimensions so text stays crisp and readable.
+    target_total = safe_dpi
+    if screen_width >= 2560 or screen_height >= 1440:
+        res_scale = max(screen_width / 1920.0, screen_height / 1080.0)
+        target_total = max(safe_dpi, min(2.2, res_scale))
+    return max(1.0, target_total / safe_dpi)
 
 
 def normalize_output_suffix(raw: str) -> str:
@@ -75,7 +161,7 @@ def resolve_output_path(
     return target_dir / f"{input_path.stem}{norm_suffix}{input_path.suffix}"
 
 
-def _is_ignored_script_name(path: Path, extra_suffix: Optional[str] = None) -> bool:
+def _is_ignored_docx_name(path: Path, extra_suffix: Optional[str] = None) -> bool:
     if path.name.startswith("~$") or path.name.startswith(".~lock."):
         return True
     suffixes = list(_KNOWN_OUTPUT_SUFFIXES)
@@ -89,22 +175,17 @@ def _is_ignored_script_name(path: Path, extra_suffix: Optional[str] = None) -> b
     return any(path.stem.endswith(s) for s in suffixes)
 
 
-def collect_scripts_from_folder(folder: Path, extra_suffix: Optional[str] = None) -> list[Path]:
-    """Collect .docx and .odt script files in a folder, skipping temp/already-checked files."""
+def collect_docx_from_folder(folder: Path, extra_suffix: Optional[str] = None) -> list[Path]:
+    """Collect .docx files in a folder, skipping temp/already-checked files."""
     files: list[Path] = []
     for child in sorted(folder.iterdir()):
         if (
             child.is_file()
             and child.suffix.lower() in SUPPORTED_EXTS
-            and not _is_ignored_script_name(child, extra_suffix=extra_suffix)
+            and not _is_ignored_docx_name(child, extra_suffix=extra_suffix)
         ):
             files.append(child)
     return files
-
-
-def collect_docx_from_folder(folder: Path) -> list[Path]:
-    """Backwards-compatible helper collecting .docx files in a folder."""
-    return [p for p in collect_scripts_from_folder(folder) if p.suffix.lower() == ".docx"]
 
 
 def _open_path(target: Path) -> None:
@@ -141,297 +222,584 @@ def _enable_windows_hidpi() -> None:
 
 
 class ScriptCheckerApp:
-    """Tkinter GUI tailored for co-workers (.docx / .odt, fixed RCUV1 神版)."""
+    """Modern card-based GUI for Windows Word (.docx) script checking."""
 
-    def __init__(self, root: tk.Tk) -> None:
+    def __init__(self, root: ctk.CTk) -> None:
         self.root = root
-        self.root.title("教會講稿檢查工具（《和合本修訂版》神版）")
-        self.scale = 1.0
-        if os.name == "nt":
-            try:
-                self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
-            except Exception:
-                self.scale = 1.0
-        self.root.geometry(f"{int(860 * self.scale)}x{int(740 * self.scale)}")
-        self.root.minsize(int(720 * self.scale), int(600 * self.scale))
+        self.root.title("教會講稿檢查工具（和合本修訂版・神版）")
+        self.root.configure(fg_color=_PALETTE["bg"])
+
+        self._prefs = load_ui_prefs()
+        saved_scale = self._prefs.get("scale", "自動")
+        if saved_scale not in SCALE_CHOICES:
+            saved_scale = "自動"
+        self.var_scale = ctk.StringVar(value=saved_scale)
+
+        try:
+            self._screen_w = int(self.root.winfo_screenwidth())
+            self._screen_h = int(self.root.winfo_screenheight())
+            self._dpi_scale = max(1.0, float(self.root.winfo_fpixels("1i")) / 96.0)
+        except Exception:
+            self._screen_w, self._screen_h, self._dpi_scale = 1920, 1080, 1.0
+
+        self._apply_scale(saved_scale, resize_window=True)
 
         self.selected_files: list[Path] = []
+        self.file_status: dict[Path, str] = {}
         self.output_map: dict[Path, Path] = {}
         self.last_output: Optional[Path] = None
         self._msg_queue: queue.Queue[tuple[str, object]] = queue.Queue()
         self._running = False
-        self._totals = Counter()
+        self._totals: Counter[str] = Counter()
         self._files_done = 0
+        self._advanced_open = False
+        self._log_open = False
 
-        # Check toggles (Bible version RCUV1 is intentionally fixed and not configurable)
-        self.var_check_verses = tk.BooleanVar(value=True)
-        self.var_strict_verse = tk.BooleanVar(value=False)
-        self.var_offline = tk.BooleanVar(value=False)
-        self.var_check_canto = tk.BooleanVar(value=True)
-        self.var_fix_canto = tk.BooleanVar(value=True)
-        self.var_check_punct = tk.BooleanVar(value=True)
-        self.var_fix_punct = tk.BooleanVar(value=True)
+        # Main simple options
+        self.var_check_verses = ctk.BooleanVar(value=True)
+        self.var_check_canto = ctk.BooleanVar(value=True)
+        self.var_check_punct = ctk.BooleanVar(value=True)
 
-        # Output settings
-        self.var_suffix = tk.StringVar(value=OUTPUT_SUFFIX)
-        self.var_suffix_preview = tk.StringVar()
-        self.var_output_mode = tk.StringVar(value="same")
-        self.var_output_dir = tk.StringVar(value="")
-        self.var_author = tk.StringVar(value="Script Checker")
+        # Advanced options
+        self.var_strict_verse = ctk.BooleanVar(value=False)
+        self.var_offline = ctk.BooleanVar(value=False)
+        self.var_fix_canto = ctk.BooleanVar(value=True)
+        self.var_fix_punct = ctk.BooleanVar(value=True)
+        self.var_suffix = ctk.StringVar(value=OUTPUT_SUFFIX)
+        self.var_suffix_preview = ctk.StringVar()
+        self.var_output_mode = ctk.StringVar(value="same")
+        self.var_output_dir = ctk.StringVar(value="")
+        self.var_author = ctk.StringVar(value="Script Checker")
 
-        # Status / summary labels
-        self.var_files_count = tk.StringVar(value="尚未選擇檔案")
-        self.var_status = tk.StringVar(value="就緒")
-        self.var_summary = tk.StringVar(value="尚未開始檢查。請先加入 .docx 或 .odt 講稿。")
+        # Status strings
+        self.var_files_badge = ctk.StringVar(value="尚未選取檔案")
+        self.var_status = ctk.StringVar(value="就緒")
+        self.var_result_title = ctk.StringVar(value="完成後會於講稿旁另存 *-chked.docx，不會改動原檔")
+        self.var_result_detail = ctk.StringVar(value="可直接使用 Microsoft Word「校閱」接受或拒絕修改")
 
-        self._configure_styles()
+        self._init_fonts()
         self._build_ui()
         self._bind_traces()
         self._update_suffix_preview()
         self._sync_option_states()
+        self._render_file_rows()
         self.root.after(120, self._poll_queue)
 
-    def _configure_styles(self) -> None:
-        style = ttk.Style()
-        if os.name == "nt":
-            base_family = "Microsoft JhengHei UI"
-        else:
-            try:
-                base_family = tkfont.nametofont("TkDefaultFont").actual("family")
-            except tk.TclError:
-                base_family = "sans-serif"
-        self._base_font_family = base_family
-        style.configure("Title.TLabel", font=(base_family, 12, "bold"))
-        style.configure("Hint.TLabel", foreground="#555555", font=(base_family, 9))
-        style.configure("SectionHint.TLabel", foreground="#1a4e8a", font=(base_family, 9, "bold"))
-        style.configure("Summary.TLabel", foreground="#222222", font=(base_family, 9, "bold"))
+    def _font(self, size: int, weight: str = "normal") -> ctk.CTkFont:
+        family = "Microsoft JhengHei UI" if os.name == "nt" else None
+        return ctk.CTkFont(family=family, size=size, weight=weight)
+
+    def _init_fonts(self) -> None:
+        self.f_title = self._font(20, "bold")
+        self.f_h2 = self._font(15, "bold")
+        self.f_body = self._font(13, "normal")
+        self.f_body_bold = self._font(13, "bold")
+        self.f_small = self._font(12, "normal")
+        self.f_btn_lg = self._font(15, "bold")
+
+    def _apply_scale(self, choice: str, resize_window: bool = False) -> None:
+        factor = compute_adaptive_scale(choice, self._screen_w, self._screen_h, self._dpi_scale)
+        ctk.set_widget_scaling(factor)
+        ctk.set_window_scaling(factor)
+        if resize_window:
+            total = max(1.0, factor * self._dpi_scale)
+            max_logical_w = max(540, int((self._screen_w * 0.92) / total))
+            max_logical_h = max(460, int((self._screen_h * 0.88) / total))
+            win_w = min(760, max_logical_w)
+            win_h = min(680, max_logical_h)
+            min_w = min(620, max_logical_w)
+            min_h = min(500, max_logical_h)
+            self.root.geometry(f"{win_w}x{win_h}")
+            self.root.minsize(min_w, min_h)
+
+    def _on_scale_change(self, choice: str) -> None:
+        self._apply_scale(choice, resize_window=True)
+        self._prefs["scale"] = choice
+        save_ui_prefs(self._prefs)
 
     def _build_ui(self) -> None:
-        pad = {"padx": 12, "pady": 5}
+        # Pinned top bar
+        topbar = ctk.CTkFrame(self.root, fg_color=_PALETTE["card"], corner_radius=0, border_width=0)
+        topbar.pack(fill="x")
 
-        # Top quick-guide header
-        header = ttk.Frame(self.root, padding=(12, 10, 12, 2))
-        header.pack(fill="x")
-        header_top = ttk.Frame(header)
-        header_top.pack(fill="x")
-        ttk.Label(
-            header_top,
-            text="使用流程：① 加入講稿（.docx / .odt） → ② 設定檢查項目 → ③ 按「開始檢查」",
-            style="Title.TLabel",
+        top_inner = ctk.CTkFrame(topbar, fg_color="transparent")
+        top_inner.pack(fill="x", padx=20, pady=12)
+
+        title_col = ctk.CTkFrame(top_inner, fg_color="transparent")
+        title_col.pack(side="left", fill="x", expand=True)
+
+        title_row = ctk.CTkFrame(title_col, fg_color="transparent")
+        title_row.pack(anchor="w")
+        ctk.CTkLabel(
+            title_row,
+            text="教會講稿檢查工具",
+            font=self.f_title,
+            text_color=_PALETTE["text"],
         ).pack(side="left")
-        ttk.Button(
-            header_top,
-            text="使用說明 / 審閱教學",
-            command=self._show_help_dialog,
-        ).pack(side="right")
-        ttk.Label(
-            header,
-            text="聖經版本固定為《和合本修訂版》神版（RCUV1）。檢查完成後會另存新檔，不會修改原本講稿。",
-            style="Hint.TLabel",
+        ctk.CTkLabel(
+            title_row,
+            text="  和合本修訂版・神版（RCUV1）  ",
+            font=self.f_small,
+            text_color="#1E40AF",
+            fg_color="#DBEAFE",
+            corner_radius=8,
+        ).pack(side="left", padx=(10, 0))
+
+        ctk.CTkLabel(
+            title_col,
+            text="為 Word 講稿自動核對經文、粵語正字與全形標點",
+            font=self.f_small,
+            text_color=_PALETTE["muted"],
         ).pack(anchor="w", pady=(2, 0))
 
-        # 1. File selection
-        top_frame = ttk.LabelFrame(self.root, text="1. 選擇要檢查的講稿（支援 .docx / .odt）", padding=10)
-        top_frame.pack(fill="x", **pad)
+        controls_col = ctk.CTkFrame(top_inner, fg_color="transparent")
+        controls_col.pack(side="right")
 
-        btn_row = ttk.Frame(top_frame)
-        btn_row.pack(fill="x")
-        ttk.Button(btn_row, text="加入檔案...", command=self._choose_files).pack(side="left", padx=(0, 6))
-        ttk.Button(btn_row, text="加入整個資料夾...", command=self._choose_folder).pack(side="left", padx=(0, 6))
-        ttk.Button(btn_row, text="移除所選", command=self._remove_selected_files).pack(side="left", padx=(0, 6))
-        ttk.Button(btn_row, text="清空清單", command=self._clear_files).pack(side="left")
-        ttk.Label(btn_row, textvariable=self.var_files_count, style="SectionHint.TLabel").pack(side="right")
-
-        list_wrap = ttk.Frame(top_frame)
-        list_wrap.pack(fill="x", pady=(8, 2))
-        self.file_listbox = tk.Listbox(
-            list_wrap,
-            height=4,
-            selectmode="extended",
-            activestyle="dotbox",
-            font=("Microsoft JhengHei UI", 9) if os.name == "nt" else None,
+        ctk.CTkLabel(controls_col, text="縮放", font=self.f_small, text_color=_PALETTE["muted"]).pack(
+            side="left", padx=(0, 6)
         )
-        list_scroll = ttk.Scrollbar(list_wrap, orient="vertical", command=self.file_listbox.yview)
-        self.file_listbox.configure(yscrollcommand=list_scroll.set)
-        self.file_listbox.pack(side="left", fill="both", expand=True)
-        list_scroll.pack(side="right", fill="y")
-        self.file_listbox.bind("<Double-Button-1>", self._on_listbox_double_click)
+        ctk.CTkOptionMenu(
+            controls_col,
+            values=list(SCALE_CHOICES),
+            variable=self.var_scale,
+            command=self._on_scale_change,
+            font=self.f_small,
+            width=92,
+            height=30,
+            fg_color=_PALETTE["subtle_bg"],
+            button_color=_PALETTE["secondary"],
+            button_hover_color=_PALETTE["secondary_hover"],
+            text_color=_PALETTE["text"],
+        ).pack(side="left", padx=(0, 8))
 
-        ttk.Label(
-            top_frame,
-            text="提示：可多次加入不同資料夾的講稿；檢查完成後，雙擊清單項目可直接開啟對應的輸出檔。",
-            style="Hint.TLabel",
-        ).pack(anchor="w")
+        ctk.CTkButton(
+            controls_col,
+            text="使用說明",
+            command=self._show_help_dialog,
+            font=self.f_small,
+            width=88,
+            height=30,
+            fg_color=_PALETTE["secondary"],
+            hover_color=_PALETTE["secondary_hover"],
+            text_color=_PALETTE["text"],
+        ).pack(side="left")
 
-        # 2. Check options & output settings
-        opt_frame = ttk.LabelFrame(
-            self.root,
-            text="2. 檢查項目與輸出設定（經文固定使用《和合本修訂版》神版・RCUV1）",
-            padding=10,
+        ctk.CTkFrame(self.root, height=1, fg_color=_PALETTE["card_border"]).pack(fill="x")
+
+        # Main scrollable body so nothing clips at 200% scale or when panels expand
+        self.body = ctk.CTkScrollableFrame(self.root, fg_color="transparent")
+        self.body.pack(fill="both", expand=True, padx=16, pady=12)
+
+        # Card 1: Files
+        card_files = ctk.CTkFrame(
+            self.body,
+            fg_color=_PALETTE["card"],
+            border_width=1,
+            border_color=_PALETTE["card_border"],
+            corner_radius=12,
         )
-        opt_frame.pack(fill="x", **pad)
+        card_files.pack(fill="x", pady=(0, 12))
 
-        # Verse checks
-        self.chk_verses = ttk.Checkbutton(
-            opt_frame,
-            text="核對《和合本修訂版》神版經文（自動比對引用經文與出處）",
+        files_hdr = ctk.CTkFrame(card_files, fg_color="transparent")
+        files_hdr.pack(fill="x", padx=16, pady=(14, 8))
+
+        hdr_left = ctk.CTkFrame(files_hdr, fg_color="transparent")
+        hdr_left.pack(side="left")
+        ctk.CTkLabel(hdr_left, text="1. 選擇 Word 講稿（.docx）", font=self.f_h2, text_color=_PALETTE["text"]).pack(
+            side="left"
+        )
+        ctk.CTkLabel(
+            hdr_left,
+            textvariable=self.var_files_badge,
+            font=self.f_small,
+            text_color=_PALETTE["muted"],
+        ).pack(side="left", padx=(10, 0))
+
+        hdr_btns = ctk.CTkFrame(files_hdr, fg_color="transparent")
+        hdr_btns.pack(side="right")
+        ctk.CTkButton(
+            hdr_btns,
+            text="+ 加入檔案",
+            command=self._choose_files,
+            font=self.f_small,
+            height=32,
+            width=102,
+            fg_color=_PALETTE["primary"],
+            hover_color=_PALETTE["primary_hover"],
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            hdr_btns,
+            text="+ 加入資料夾",
+            command=self._choose_folder,
+            font=self.f_small,
+            height=32,
+            width=112,
+            fg_color=_PALETTE["secondary"],
+            hover_color=_PALETTE["secondary_hover"],
+            text_color=_PALETTE["text"],
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            hdr_btns,
+            text="清空",
+            command=self._clear_files,
+            font=self.f_small,
+            height=32,
+            width=64,
+            fg_color="transparent",
+            hover_color=_PALETTE["secondary"],
+            text_color=_PALETTE["muted"],
+            border_width=1,
+            border_color=_PALETTE["card_border"],
+        ).pack(side="left")
+
+        self.files_list_frame = ctk.CTkScrollableFrame(
+            card_files,
+            height=115,
+            fg_color=_PALETTE["subtle_bg"],
+            border_width=1,
+            border_color=_PALETTE["card_border"],
+            corner_radius=8,
+        )
+        self.files_list_frame.pack(fill="x", padx=16, pady=(0, 14))
+
+        # Card 2: Options
+        card_opts = ctk.CTkFrame(
+            self.body,
+            fg_color=_PALETTE["card"],
+            border_width=1,
+            border_color=_PALETTE["card_border"],
+            corner_radius=12,
+        )
+        card_opts.pack(fill="x", pady=(0, 12))
+
+        opts_hdr = ctk.CTkFrame(card_opts, fg_color="transparent")
+        opts_hdr.pack(fill="x", padx=16, pady=(14, 8))
+        ctk.CTkLabel(opts_hdr, text="2. 檢查項目", font=self.f_h2, text_color=_PALETTE["text"]).pack(side="left")
+        self.btn_adv_toggle = ctk.CTkButton(
+            opts_hdr,
+            text="進階設定 ▾",
+            command=self._toggle_advanced,
+            font=self.f_small,
+            height=28,
+            width=104,
+            fg_color="transparent",
+            hover_color=_PALETTE["secondary"],
+            text_color=_PALETTE["primary"],
+        )
+        self.btn_adv_toggle.pack(side="right")
+
+        main_opts = ctk.CTkFrame(card_opts, fg_color="transparent")
+        main_opts.pack(fill="x", padx=16, pady=(0, 12))
+
+        self.sw_verses = ctk.CTkSwitch(
+            main_opts,
+            text="核對聖經經文（自動比對引用經文，並附上 RCUV1 神版對照）",
             variable=self.var_check_verses,
             command=self._sync_option_states,
+            font=self.f_body,
+            text_color=_PALETTE["text"],
         )
-        self.chk_verses.pack(anchor="w")
+        self.sw_verses.pack(anchor="w", pady=5)
 
-        verse_sub = ttk.Frame(opt_frame, padding=(24, 0, 0, 4))
-        verse_sub.pack(fill="x")
-        self.chk_strict = ttk.Checkbutton(
-            verse_sub,
-            text="嚴謹經文模式（抓不到引文時不額外附上標準經文對照）",
-            variable=self.var_strict_verse,
-        )
-        self.chk_strict.pack(anchor="w")
-        self.chk_offline = ttk.Checkbutton(
-            verse_sub,
-            text="離線模式（不連線查詢，僅使用本機先前已快取的經文）",
-            variable=self.var_offline,
-        )
-        self.chk_offline.pack(anchor="w")
-
-        # Cantonese checks
-        self.chk_canto = ttk.Checkbutton(
-            opt_frame,
-            text="檢查香港粵語用字／錯別字（如：佢地→佢哋、既→嘅、左→咗）",
+        self.sw_canto = ctk.CTkSwitch(
+            main_opts,
+            text="檢查粵語正字並自動修正（如：佢地→佢哋，以 Word 追蹤修訂標示）",
             variable=self.var_check_canto,
             command=self._sync_option_states,
+            font=self.f_body,
+            text_color=_PALETTE["text"],
         )
-        self.chk_canto.pack(anchor="w")
+        self.sw_canto.pack(anchor="w", pady=5)
 
-        canto_sub = ttk.Frame(opt_frame, padding=(24, 0, 0, 4))
-        canto_sub.pack(fill="x")
-        self.chk_fix_canto = ttk.Checkbutton(
-            canto_sub,
-            text="以「追蹤修訂」自動改字，並保留批註方便在 Word／LibreOffice 逐項拒絕",
-            variable=self.var_fix_canto,
-        )
-        self.chk_fix_canto.pack(anchor="w")
-
-        # Punctuation checks
-        self.chk_punct = ttk.Checkbutton(
-            opt_frame,
-            text="檢查中文全形標點（偵測中文句內半形逗號、句號、冒號、引號等）",
+        self.sw_punct = ctk.CTkSwitch(
+            main_opts,
+            text="檢查中文全形標點並自動修正（略過經文 3:16、時間與網址）",
             variable=self.var_check_punct,
             command=self._sync_option_states,
+            font=self.f_body,
+            text_color=_PALETTE["text"],
         )
-        self.chk_punct.pack(anchor="w")
+        self.sw_punct.pack(anchor="w", pady=5)
 
-        punct_sub = ttk.Frame(opt_frame, padding=(24, 0, 0, 4))
-        punct_sub.pack(fill="x")
-        self.chk_fix_punct = ttk.Checkbutton(
-            punct_sub,
-            text="以「追蹤修訂」自動將半形標點轉為全形（略過經文 3:16、時間與網址）",
+        # Collapsible Advanced Panel (hidden by default)
+        self.adv_panel = ctk.CTkFrame(
+            card_opts,
+            fg_color=_PALETTE["subtle_bg"],
+            border_width=1,
+            border_color=_PALETTE["card_border"],
+            corner_radius=8,
+        )
+
+        adv_inner = ctk.CTkFrame(self.adv_panel, fg_color="transparent")
+        adv_inner.pack(fill="x", padx=14, pady=12)
+
+        self.chk_strict = ctk.CTkCheckBox(
+            adv_inner,
+            text="嚴謹經文模式（抓不到引文時不額外附上標準經文對照）",
+            variable=self.var_strict_verse,
+            font=self.f_small,
+            text_color=_PALETTE["text"],
+        )
+        self.chk_strict.pack(anchor="w", pady=3)
+
+        self.chk_offline = ctk.CTkCheckBox(
+            adv_inner,
+            text="離線模式（不連線查詢，只使用本機先前已快取的經文）",
+            variable=self.var_offline,
+            font=self.f_small,
+            text_color=_PALETTE["text"],
+        )
+        self.chk_offline.pack(anchor="w", pady=3)
+
+        self.chk_fix_canto = ctk.CTkCheckBox(
+            adv_inner,
+            text="粵語用字直接以「追蹤修訂」改字（取消則只加批註不改動內文）",
+            variable=self.var_fix_canto,
+            font=self.f_small,
+            text_color=_PALETTE["text"],
+        )
+        self.chk_fix_canto.pack(anchor="w", pady=3)
+
+        self.chk_fix_punct = ctk.CTkCheckBox(
+            adv_inner,
+            text="全形標點直接以「追蹤修訂」改字（取消則只加批註不改動內文）",
             variable=self.var_fix_punct,
+            font=self.f_small,
+            text_color=_PALETTE["text"],
         )
-        self.chk_fix_punct.pack(anchor="w")
+        self.chk_fix_punct.pack(anchor="w", pady=3)
 
-        ttk.Separator(opt_frame, orient="horizontal").pack(fill="x", pady=6)
+        ctk.CTkFrame(adv_inner, height=1, fg_color=_PALETTE["card_border"]).pack(fill="x", pady=8)
 
-        # Output settings grid
-        out_grid = ttk.Frame(opt_frame)
-        out_grid.pack(fill="x")
-
-        row_suffix = ttk.Frame(out_grid)
-        row_suffix.pack(fill="x", pady=2)
-        ttk.Label(row_suffix, text="輸出檔名後綴：").pack(side="left")
-        self.cmb_suffix = ttk.Combobox(
+        row_suffix = ctk.CTkFrame(adv_inner, fg_color="transparent")
+        row_suffix.pack(fill="x", pady=3)
+        ctk.CTkLabel(row_suffix, text="輸出後綴：", font=self.f_small, text_color=_PALETTE["text"]).pack(side="left")
+        ctk.CTkComboBox(
             row_suffix,
-            textvariable=self.var_suffix,
-            values=DEFAULT_SUFFIX_CHOICES,
-            width=12,
-        )
-        self.cmb_suffix.pack(side="left", padx=(0, 8))
-        ttk.Label(row_suffix, textvariable=self.var_suffix_preview, style="Hint.TLabel").pack(side="left", padx=(0, 18))
+            variable=self.var_suffix,
+            values=list(DEFAULT_SUFFIX_CHOICES),
+            font=self.f_small,
+            width=120,
+            height=30,
+        ).pack(side="left", padx=(4, 10))
+        ctk.CTkLabel(
+            row_suffix,
+            textvariable=self.var_suffix_preview,
+            font=self.f_small,
+            text_color=_PALETTE["muted"],
+        ).pack(side="left")
 
-        ttk.Label(row_suffix, text="批註／修訂顯示名稱：").pack(side="left")
-        ttk.Entry(row_suffix, textvariable=self.var_author, width=18).pack(side="left")
+        row_author = ctk.CTkFrame(adv_inner, fg_color="transparent")
+        row_author.pack(fill="x", pady=3)
+        ctk.CTkLabel(row_author, text="批註名稱：", font=self.f_small, text_color=_PALETTE["text"]).pack(side="left")
+        ctk.CTkEntry(
+            row_author,
+            textvariable=self.var_author,
+            font=self.f_small,
+            width=200,
+            height=30,
+        ).pack(side="left", padx=(4, 0))
 
-        row_dir = ttk.Frame(out_grid)
-        row_dir.pack(fill="x", pady=(4, 0))
-        ttk.Label(row_dir, text="輸出位置：").pack(side="left")
-        ttk.Radiobutton(
+        row_dir = ctk.CTkFrame(adv_inner, fg_color="transparent")
+        row_dir.pack(fill="x", pady=(6, 0))
+        ctk.CTkLabel(row_dir, text="輸出位置：", font=self.f_small, text_color=_PALETTE["text"]).pack(side="left")
+        ctk.CTkRadioButton(
             row_dir,
-            text="與原檔案同一資料夾（預設）",
+            text="原檔案資料夾",
             value="same",
             variable=self.var_output_mode,
             command=self._sync_option_states,
-        ).pack(side="left", padx=(0, 10))
-        ttk.Radiobutton(
+            font=self.f_small,
+        ).pack(side="left", padx=(4, 12))
+        ctk.CTkRadioButton(
             row_dir,
             text="指定資料夾：",
             value="custom",
             variable=self.var_output_mode,
             command=self._sync_option_states,
+            font=self.f_small,
         ).pack(side="left")
-        self.entry_output_dir = ttk.Entry(row_dir, textvariable=self.var_output_dir, width=28)
-        self.entry_output_dir.pack(side="left", fill="x", expand=True, padx=(4, 6))
-        self.btn_browse_output_dir = ttk.Button(
+        self.entry_output_dir = ctk.CTkEntry(
             row_dir,
-            text="瀏覽...",
+            textvariable=self.var_output_dir,
+            font=self.f_small,
+            height=30,
+        )
+        self.entry_output_dir.pack(side="left", fill="x", expand=True, padx=(4, 6))
+        self.btn_browse_output_dir = ctk.CTkButton(
+            row_dir,
+            text="瀏覽",
             command=self._choose_output_dir,
+            font=self.f_small,
+            width=64,
+            height=30,
+            fg_color=_PALETTE["secondary"],
+            hover_color=_PALETTE["secondary_hover"],
+            text_color=_PALETTE["text"],
         )
         self.btn_browse_output_dir.pack(side="left")
 
-        # Action row
-        action_frame = ttk.Frame(self.root, padding=(12, 4))
-        action_frame.pack(fill="x")
-
-        self.btn_run = ttk.Button(action_frame, text="開始檢查並產生批註檔", command=self._start_run)
-        self.btn_run.pack(side="left", padx=(0, 8))
-
-        self.btn_open_file = ttk.Button(
-            action_frame, text="開啟結果檔案", command=self._open_selected_or_last_file, state="disabled"
+        # Card 3: Action & Result Summary
+        card_run = ctk.CTkFrame(
+            self.body,
+            fg_color=_PALETTE["card"],
+            border_width=1,
+            border_color=_PALETTE["card_border"],
+            corner_radius=12,
         )
-        self.btn_open_file.pack(side="left", padx=(0, 8))
+        card_run.pack(fill="x", pady=(0, 8))
 
-        self.btn_open_dir = ttk.Button(
-            action_frame, text="開啟輸出資料夾", command=self._open_last_dir, state="disabled"
+        run_inner = ctk.CTkFrame(card_run, fg_color="transparent")
+        run_inner.pack(fill="x", padx=16, pady=14)
+
+        action_top = ctk.CTkFrame(run_inner, fg_color="transparent")
+        action_top.pack(fill="x")
+
+        self.btn_run = ctk.CTkButton(
+            action_top,
+            text="開始檢查 Word 講稿",
+            command=self._start_run,
+            font=self.f_btn_lg,
+            height=44,
+            corner_radius=10,
+            fg_color=_PALETTE["primary"],
+            hover_color=_PALETTE["primary_hover"],
+        )
+        self.btn_run.pack(side="left", fill="x", expand=True, padx=(0, 12))
+
+        ctk.CTkLabel(
+            action_top,
+            textvariable=self.var_status,
+            font=self.f_small,
+            text_color=_PALETTE["muted"],
+        ).pack(side="right")
+
+        self.progress = ctk.CTkProgressBar(run_inner, mode="determinate", height=8)
+        self.progress.set(0.0)
+        self.progress.pack(fill="x", pady=(10, 12))
+
+        # Result summary banner
+        self.result_card = ctk.CTkFrame(
+            run_inner,
+            fg_color=_PALETTE["subtle_bg"],
+            border_width=1,
+            border_color=_PALETTE["card_border"],
+            corner_radius=10,
+        )
+        self.result_card.pack(fill="x")
+
+        res_inner = ctk.CTkFrame(self.result_card, fg_color="transparent")
+        res_inner.pack(fill="x", padx=14, pady=12)
+
+        res_text_col = ctk.CTkFrame(res_inner, fg_color="transparent")
+        res_text_col.pack(side="left", fill="x", expand=True)
+        self.lbl_res_title = ctk.CTkLabel(
+            res_text_col,
+            textvariable=self.var_result_title,
+            font=self.f_body_bold,
+            text_color=_PALETTE["text"],
+            anchor="w",
+        )
+        self.lbl_res_title.pack(anchor="w")
+        self.lbl_res_detail = ctk.CTkLabel(
+            res_text_col,
+            textvariable=self.var_result_detail,
+            font=self.f_small,
+            text_color=_PALETTE["muted"],
+            anchor="w",
+        )
+        self.lbl_res_detail.pack(anchor="w", pady=(2, 0))
+
+        res_btns = ctk.CTkFrame(res_inner, fg_color="transparent")
+        res_btns.pack(side="right", padx=(10, 0))
+        self.btn_open_file = ctk.CTkButton(
+            res_btns,
+            text="開啟 Word 結果",
+            command=self._open_last_file,
+            state="disabled",
+            font=self.f_small,
+            height=34,
+            width=126,
+            fg_color=_PALETTE["primary"],
+            hover_color=_PALETTE["primary_hover"],
+        )
+        self.btn_open_file.pack(side="left", padx=(0, 6))
+        self.btn_open_dir = ctk.CTkButton(
+            res_btns,
+            text="開啟資料夾",
+            command=self._open_last_dir,
+            state="disabled",
+            font=self.f_small,
+            height=34,
+            width=96,
+            fg_color=_PALETTE["secondary"],
+            hover_color=_PALETTE["secondary_hover"],
+            text_color=_PALETTE["text"],
         )
         self.btn_open_dir.pack(side="left")
 
-        progress_wrap = ttk.Frame(action_frame)
-        progress_wrap.pack(side="right")
-        ttk.Label(progress_wrap, textvariable=self.var_status, style="Hint.TLabel").pack(side="left", padx=(0, 8))
-        self.progress = ttk.Progressbar(progress_wrap, mode="determinate", length=int(160 * self.scale))
-        self.progress.pack(side="right")
-
-        # 3. Results log
-        log_frame = ttk.LabelFrame(self.root, text="3. 檢查結果", padding=8)
-        log_frame.pack(fill="both", expand=True, **pad)
-
-        ttk.Label(log_frame, textvariable=self.var_summary, style="Summary.TLabel").pack(anchor="w", pady=(0, 6))
-
-        self.log_box = scrolledtext.ScrolledText(
-            log_frame,
-            wrap="word",
-            font=("Microsoft JhengHei UI", 10) if os.name == "nt" else None,
+        # Collapsible Detailed Log (hidden by default!)
+        log_toggle_row = ctk.CTkFrame(run_inner, fg_color="transparent")
+        log_toggle_row.pack(fill="x", pady=(10, 0))
+        self.btn_log_toggle = ctk.CTkButton(
+            log_toggle_row,
+            text="查看詳細紀錄 ▾",
+            command=self._toggle_log,
+            font=self.f_small,
+            height=28,
+            width=130,
+            fg_color="transparent",
+            hover_color=_PALETTE["secondary"],
+            text_color=_PALETTE["muted"],
         )
-        self.log_box.pack(fill="both", expand=True)
-        self.log_box.tag_configure("header", foreground="#1a4e8a", font=(self._base_font_family, 10, "bold"))
-        self.log_box.tag_configure("ok", foreground="#1b7a3d")
-        self.log_box.tag_configure("fixed", foreground="#136f63")
-        self.log_box.tag_configure("error", foreground="#b42318")
-        self.log_box.tag_configure("warning", foreground="#9a5b00")
-        self.log_box.tag_configure("info", foreground="#1d5b8c")
-        self.log_box.tag_configure("dim", foreground="#555555")
+        self.btn_log_toggle.pack(side="left")
+
+        self.log_box = ctk.CTkTextbox(
+            run_inner,
+            height=190,
+            wrap="word",
+            font=self._font(12),
+            fg_color=_PALETTE["subtle_bg"],
+            border_width=1,
+            border_color=_PALETTE["card_border"],
+            text_color=_PALETTE["text"],
+        )
+        self.log_box.tag_config("header", foreground="#1E40AF")
+        self.log_box.tag_config("ok", foreground="#065F46")
+        self.log_box.tag_config("fixed", foreground="#0F766E")
+        self.log_box.tag_config("error", foreground="#B91C1C")
+        self.log_box.tag_config("warning", foreground="#B45309")
+        self.log_box.tag_config("info", foreground="#1D4ED8")
+        self.log_box.tag_config("dim", foreground="#64748B")
         self.log_box.configure(state="disabled")
 
     def _bind_traces(self) -> None:
         self.var_suffix.trace_add("write", lambda *_: self._update_suffix_preview())
 
     def _update_suffix_preview(self) -> None:
-        raw = self.var_suffix.get()
         try:
-            norm = normalize_output_suffix(raw)
+            norm = normalize_output_suffix(self.var_suffix.get())
             self.var_suffix_preview.set(f"範例：講稿.docx → 講稿{norm}.docx")
         except ValueError:
             self.var_suffix_preview.set("後綴包含不合法檔名字元")
+
+    def _toggle_advanced(self) -> None:
+        self._advanced_open = not self._advanced_open
+        if self._advanced_open:
+            self.adv_panel.pack(fill="x", padx=16, pady=(0, 14))
+            self.btn_adv_toggle.configure(text="進階設定 ▴")
+        else:
+            self.adv_panel.pack_forget()
+            self.btn_adv_toggle.configure(text="進階設定 ▾")
+
+    def _toggle_log(self) -> None:
+        self._log_open = not self._log_open
+        if self._log_open:
+            self.log_box.pack(fill="x", pady=(6, 0))
+            self.btn_log_toggle.configure(text="收合詳細紀錄 ▴")
+        else:
+            self.log_box.pack_forget()
+            self.btn_log_toggle.configure(text="查看詳細紀錄 ▾")
 
     def _sync_option_states(self) -> None:
         verse_state = "normal" if self.var_check_verses.get() else "disabled"
@@ -449,82 +817,162 @@ class ScriptCheckerApp:
         self.btn_browse_output_dir.configure(state=dir_state)
 
     def _show_help_dialog(self) -> None:
-        win = tk.Toplevel(self.root)
-        win.title("使用說明與審閱教學")
-        win.geometry(f"{int(620 * self.scale)}x{int(460 * self.scale)}")
+        win = ctk.CTkToplevel(self.root)
+        win.title("使用說明")
+        win.configure(fg_color=_PALETTE["bg"])
+        win.geometry("620x480")
         win.transient(self.root)
 
-        txt = scrolledtext.ScrolledText(
+        txt = ctk.CTkTextbox(
             win,
             wrap="word",
-            padx=12,
-            pady=10,
-            font=("Microsoft JhengHei UI", 10) if os.name == "nt" else None,
+            font=self._font(13),
+            fg_color=_PALETTE["card"],
+            text_color=_PALETTE["text"],
+            border_width=1,
+            border_color=_PALETTE["card_border"],
         )
-        txt.pack(fill="both", expand=True, padx=10, pady=(10, 6))
+        txt.pack(fill="both", expand=True, padx=16, pady=(16, 10))
         txt.insert("1.0", _HELP_TEXT)
         txt.configure(state="disabled")
 
-        ttk.Button(win, text="關閉", command=win.destroy).pack(pady=(0, 10))
+        ctk.CTkButton(
+            win,
+            text="關閉",
+            command=win.destroy,
+            font=self.f_body_bold,
+            width=100,
+            height=34,
+            fg_color=_PALETTE["primary"],
+            hover_color=_PALETTE["primary_hover"],
+        ).pack(pady=(0, 14))
 
-    def _add_files(self, paths: list[Path]) -> int:
+    def _render_file_rows(self) -> None:
+        for child in self.files_list_frame.winfo_children():
+            child.destroy()
+
+        if not self.selected_files:
+            self.var_files_badge.set("尚未選取檔案")
+            ctk.CTkLabel(
+                self.files_list_frame,
+                text="請按「+ 加入檔案」或「+ 加入資料夾」選取要檢查的 Word 講稿（.docx）",
+                font=self.f_small,
+                text_color=_PALETTE["muted"],
+            ).pack(pady=34)
+            return
+
+        self.var_files_badge.set(f"已選 {len(self.selected_files)} 份講稿")
+        for fpath in self.selected_files:
+            row = ctk.CTkFrame(
+                self.files_list_frame,
+                fg_color=_PALETTE["card"],
+                border_width=1,
+                border_color=_PALETTE["card_border"],
+                corner_radius=8,
+            )
+            row.pack(fill="x", pady=3, padx=2)
+
+            info_col = ctk.CTkFrame(row, fg_color="transparent")
+            info_col.pack(side="left", fill="x", expand=True, padx=10, pady=6)
+            ctk.CTkLabel(
+                info_col,
+                text=fpath.name,
+                font=self.f_body_bold,
+                text_color=_PALETTE["text"],
+                anchor="w",
+            ).pack(anchor="w")
+            ctk.CTkLabel(
+                info_col,
+                text=str(fpath.parent),
+                font=self.f_small,
+                text_color=_PALETTE["muted"],
+                anchor="w",
+            ).pack(anchor="w")
+
+            right_col = ctk.CTkFrame(row, fg_color="transparent")
+            right_col.pack(side="right", padx=8)
+
+            status_text = self.file_status.get(fpath, "待檢查")
+            out_path = self.output_map.get(fpath)
+            if out_path and out_path.exists():
+                ctk.CTkButton(
+                    right_col,
+                    text="開啟結果",
+                    command=lambda p=out_path: _open_path(p),
+                    font=self.f_small,
+                    height=26,
+                    width=78,
+                    fg_color=_PALETTE["success_bg"],
+                    hover_color="#D1FAE5",
+                    text_color=_PALETTE["success_text"],
+                    border_width=1,
+                    border_color=_PALETTE["success_border"],
+                ).pack(side="left", padx=(0, 6))
+            else:
+                ctk.CTkLabel(
+                    right_col,
+                    text=status_text,
+                    font=self.f_small,
+                    text_color=_PALETTE["primary"] if "中" in status_text else _PALETTE["muted"],
+                ).pack(side="left", padx=(0, 8))
+
+            ctk.CTkButton(
+                right_col,
+                text="✕",
+                command=lambda p=fpath: self._remove_file(p),
+                font=self.f_small,
+                width=28,
+                height=26,
+                fg_color="transparent",
+                hover_color="#FEE2E2",
+                text_color=_PALETTE["muted"],
+            ).pack(side="left")
+
+    def _add_files(self, paths: list[Path]) -> None:
         existing = {p.resolve() for p in self.selected_files}
-        added = 0
         for p in paths:
             if p.suffix.lower() not in SUPPORTED_EXTS:
                 continue
             rp = p.resolve()
             if rp not in existing:
                 self.selected_files.append(p)
+                self.file_status[p] = "待檢查"
                 existing.add(rp)
-                added += 1
-        self._refresh_file_list()
-        return added
+        self._render_file_rows()
 
     def _choose_files(self) -> None:
         paths = filedialog.askopenfilenames(
-            title="加入 .docx 或 .odt 講稿",
-            filetypes=[
-                ("支援的講稿 (*.docx *.odt)", "*.docx *.odt"),
-                ("Word 文件 (*.docx)", "*.docx"),
-                ("LibreOffice 文件 (*.odt)", "*.odt"),
-            ],
+            title="加入 Word 講稿 (.docx)",
+            filetypes=[("Word 文件 (*.docx)", "*.docx")],
         )
         if paths:
             self._add_files([Path(p) for p in paths])
 
     def _choose_folder(self) -> None:
-        folder = filedialog.askdirectory(title="選擇包含 .docx / .odt 講稿的資料夾")
+        folder = filedialog.askdirectory(title="選擇包含 .docx 講稿的資料夾")
         if folder:
-            found = collect_scripts_from_folder(Path(folder), extra_suffix=self.var_suffix.get())
+            found = collect_docx_from_folder(Path(folder), extra_suffix=self.var_suffix.get())
             if not found:
-                messagebox.showinfo("提示", "這個資料夾裡沒有可檢查的 .docx 或 .odt 檔案（已略過輸出檔與暫存檔）。")
+                messagebox.showinfo("提示", "這個資料夾裡沒有可檢查的 .docx 檔案（已略過輸出檔與暫存檔）。")
                 return
             self._add_files(found)
 
-    def _remove_selected_files(self) -> None:
-        indices = list(self.file_listbox.curselection())
-        if not indices:
+    def _remove_file(self, fpath: Path) -> None:
+        if self._running:
             return
-        for idx in reversed(indices):
-            removed = self.selected_files.pop(idx)
-            self.output_map.pop(removed, None)
-        self._refresh_file_list()
+        if fpath in self.selected_files:
+            self.selected_files.remove(fpath)
+        self.file_status.pop(fpath, None)
+        self.output_map.pop(fpath, None)
+        self._render_file_rows()
 
     def _clear_files(self) -> None:
-        self.selected_files = []
+        if self._running:
+            return
+        self.selected_files.clear()
+        self.file_status.clear()
         self.output_map.clear()
-        self._refresh_file_list()
-
-    def _refresh_file_list(self) -> None:
-        self.file_listbox.delete(0, "end")
-        for fpath in self.selected_files:
-            prefix = "✓ " if fpath in self.output_map else ""
-            self.file_listbox.insert("end", f"{prefix}{fpath.name}  —  {fpath.parent}")
-        if not self.selected_files:
-            self.var_files_count.set("尚未選擇檔案")
-        else:
-            self.var_files_count.set(f"共 {len(self.selected_files)} 個檔案")
+        self._render_file_rows()
 
     def _choose_output_dir(self) -> None:
         folder = filedialog.askdirectory(title="選擇輸出檔案存放資料夾")
@@ -545,18 +993,32 @@ class ScriptCheckerApp:
         self.log_box.delete("1.0", "end")
         self.log_box.configure(state="disabled")
 
+    def _set_result_style(self, kind: str) -> None:
+        if kind == "success":
+            self.result_card.configure(fg_color=_PALETTE["success_bg"], border_color=_PALETTE["success_border"])
+            self.lbl_res_title.configure(text_color=_PALETTE["success_text"])
+            self.lbl_res_detail.configure(text_color=_PALETTE["success_text"])
+        elif kind == "error":
+            self.result_card.configure(fg_color=_PALETTE["error_bg"], border_color=_PALETTE["error_border"])
+            self.lbl_res_title.configure(text_color=_PALETTE["error_text"])
+            self.lbl_res_detail.configure(text_color=_PALETTE["error_text"])
+        else:
+            self.result_card.configure(fg_color=_PALETTE["subtle_bg"], border_color=_PALETTE["card_border"])
+            self.lbl_res_title.configure(text_color=_PALETTE["text"])
+            self.lbl_res_detail.configure(text_color=_PALETTE["muted"])
+
     def _start_run(self) -> None:
         if self._running:
             return
         if not self.selected_files:
-            messagebox.showwarning("請先選取檔案", "請先加入至少一個 .docx 或 .odt 檔案。")
+            messagebox.showwarning("請先選取檔案", "請先加入至少一個 Word（.docx）講稿。")
             return
 
         check_verses = self.var_check_verses.get()
         check_canto = self.var_check_canto.get()
         check_punct = self.var_check_punct.get()
         if not (check_verses or check_canto or check_punct):
-            messagebox.showwarning("未選擇檢查項目", "請至少勾選一項檢查項目（經文、粵語或標點）。")
+            messagebox.showwarning("未選擇檢查項目", "請至少開啟一項檢查項目（經文、粵語或標點）。")
             return
 
         try:
@@ -576,7 +1038,7 @@ class ScriptCheckerApp:
             if len(planned) != len(set(planned)):
                 messagebox.showwarning(
                     "輸出檔名重複",
-                    "有兩個以上不同資料夾的檔案同名，輸出到同一資料夾會互相覆蓋，請改用「與原檔案同一資料夾」或分批處理。",
+                    "有兩個以上不同資料夾的檔案同名，輸出到同一資料夾會互相覆蓋，請改用「原檔案資料夾」或分批處理。",
                 )
                 return
 
@@ -585,19 +1047,23 @@ class ScriptCheckerApp:
         self.output_map.clear()
         self._totals = Counter()
         self._files_done = 0
-        self._refresh_file_list()
+        for p in self.selected_files:
+            self.file_status[p] = "等待中"
+        self._render_file_rows()
 
         self.btn_run.configure(state="disabled")
         self.btn_open_file.configure(state="disabled")
         self.btn_open_dir.configure(state="disabled")
-        self.progress.configure(maximum=max(1, len(self.selected_files)), value=0)
-        self.var_status.set(f"準備檢查（0/{len(self.selected_files)}）")
-        self.var_summary.set("檢查進行中，請稍候...")
+        self.progress.set(0.0)
+        self.var_status.set(f"0 / {len(self.selected_files)}")
+        self._set_result_style("neutral")
+        self.var_result_title.set("正在檢查講稿，請稍候...")
+        self.var_result_detail.set(
+            "首次查詢新經文章節時會連線 rcuv.hkbs.org.hk 下載並快取經文"
+            if (check_verses and not self.var_offline.get())
+            else "正在進行本地檢查並產生批註檔"
+        )
         self._clear_log()
-        if check_verses and not self.var_offline.get():
-            self._append_log("正在檢查中，首次查詢新章節時會連線 rcuv.hkbs.org.hk 並快取經文...\n", "dim")
-        else:
-            self._append_log("正在檢查中...\n", "dim")
 
         worker = threading.Thread(
             target=self._run_worker,
@@ -639,7 +1105,7 @@ class ScriptCheckerApp:
             total = len(files)
 
             for idx, fpath in enumerate(files, start=1):
-                self._msg_queue.put(("progress", (idx, total, fpath.name)))
+                self._msg_queue.put(("progress", (idx, total, fpath)))
                 out_path = resolve_output_path(fpath, suffix=suffix, output_dir=output_dir)
                 rep = process_file(
                     input_path=fpath,
@@ -663,8 +1129,8 @@ class ScriptCheckerApp:
         counts = Counter(iss.category for iss in rep.issues)
         self._append_log(f"檢查結果：{rep.input_path}", "header")
         self._append_log(
-            f"  已檢查段落：{rep.paragraphs_checked} ｜ 偵測經文出處：{rep.verse_citations_found} ｜ "
-            f"發現問題：{len(rep.issues)}（經文 {counts['verse']} / 粵語 {counts['cantonese']} / 標點 {counts['punctuation']}）",
+            f"  段落：{rep.paragraphs_checked} ｜ 經文出處：{rep.verse_citations_found} ｜ "
+            f"問題：{len(rep.issues)}（經文 {counts['verse']} / 粵語 {counts['cantonese']} / 標點 {counts['punctuation']}）",
             "dim",
         )
         if rep.punctuation_fixed_count:
@@ -672,7 +1138,7 @@ class ScriptCheckerApp:
         if rep.cantonese_fixed_count:
             self._append_log(f"  已自動修正粵語用字：{rep.cantonese_fixed_count} 處（追蹤修訂＋保留批註）", "fixed")
         if rep.output_path:
-            self._append_log(f"  已輸出批註檔：{rep.output_path}", "dim")
+            self._append_log(f"  輸出檔案：{rep.output_path}", "dim")
         for warn in rep.warnings:
             self._append_log(f"  [警告] {warn}", "warning")
 
@@ -699,20 +1165,24 @@ class ScriptCheckerApp:
             while True:
                 kind, payload = self._msg_queue.get_nowait()
                 if kind == "progress":
-                    idx, total, fname = payload  # type: ignore[misc]
-                    self.var_status.set(f"正在檢查 ({idx}/{total})：{fname}")
+                    idx, total, fpath = payload  # type: ignore[misc]
+                    self.file_status[fpath] = "檢查中..."
+                    self.var_status.set(f"{idx} / {total}：{fpath.name}")
+                    self._render_file_rows()
                 elif kind == "report":
                     fpath, out_path, rep = payload  # type: ignore[misc]
                     self.output_map[fpath] = out_path
+                    self.file_status[fpath] = "已完成"
                     self._files_done += 1
-                    self.progress.configure(value=self._files_done)
+                    total = max(1, len(self.selected_files))
+                    self.progress.set(self._files_done / total)
                     counts = Counter(iss.category for iss in rep.issues)
                     self._totals["verse"] += counts["verse"]
                     self._totals["cantonese"] += counts["cantonese"]
                     self._totals["punctuation"] += counts["punctuation"]
                     self._totals["fixed_canto"] += rep.cantonese_fixed_count
                     self._totals["fixed_punct"] += rep.punctuation_fixed_count
-                    self._refresh_file_list()
+                    self._render_file_rows()
                     self._render_report(rep)
                 elif kind == "done":
                     self._finish_run(payload if isinstance(payload, Path) else None, None)
@@ -727,7 +1197,9 @@ class ScriptCheckerApp:
         self.btn_run.configure(state="normal")
         if error_msg:
             self.var_status.set("發生錯誤")
-            self.var_summary.set(f"執行時發生錯誤：{error_msg}")
+            self._set_result_style("error")
+            self.var_result_title.set("檢查時發生錯誤")
+            self.var_result_detail.set(error_msg)
             self._append_log(f"執行時發生錯誤：{error_msg}", "error")
             messagebox.showerror("錯誤", error_msg)
             return
@@ -736,57 +1208,37 @@ class ScriptCheckerApp:
         if last_out is not None and last_out.exists():
             self.btn_open_file.configure(state="normal")
             self.btn_open_dir.configure(state="normal")
+
         total_files = len(self.selected_files)
-        self.progress.configure(value=total_files)
-        self.var_status.set(f"已完成 ({self._files_done}/{total_files})")
-        self.var_summary.set(
-            f"完成 {self._files_done} 個檔案 ｜ "
-            f"經文問題 {self._totals['verse']} ｜ "
+        self.progress.set(1.0)
+        self.var_status.set(f"完成 ({self._files_done}/{total_files})")
+        self._set_result_style("success")
+
+        if self._files_done == 1 and last_out is not None:
+            self.var_result_title.set(f"✓ 檢查完成！已產生 {last_out.name}")
+        else:
+            self.var_result_title.set(f"✓ 已完成檢查 {self._files_done} 份講稿！")
+        self.var_result_detail.set(
+            f"經文批註 {self._totals['verse']} ｜ "
             f"粵語建議 {self._totals['cantonese']}（已修訂 {self._totals['fixed_canto']}）｜ "
             f"標點問題 {self._totals['punctuation']}（已修訂 {self._totals['fixed_punct']}）"
         )
         self._append_log("全部檢查完成！", "ok")
 
-    def _get_target_output(self) -> Optional[Path]:
-        sel = self.file_listbox.curselection()
-        if sel:
-            fpath = self.selected_files[sel[0]]
-            out = self.output_map.get(fpath)
-            if out and out.exists():
-                return out
+    def _open_last_file(self) -> None:
         if self.last_output and self.last_output.exists():
-            return self.last_output
-        return None
-
-    def _on_listbox_double_click(self, _event: tk.Event) -> None:  # type: ignore[type-arg]
-        target = self._get_target_output()
-        if target is not None:
-            _open_path(target)
-
-    def _open_selected_or_last_file(self) -> None:
-        target = self._get_target_output()
-        if target is not None:
-            _open_path(target)
+            _open_path(self.last_output)
 
     def _open_last_dir(self) -> None:
-        target = self._get_target_output()
-        if target is not None:
-            _open_path(target.parent)
+        if self.last_output:
+            _open_path(self.last_output.parent)
 
 
 def main() -> int:
     _enable_windows_hidpi()
-    root = tk.Tk()
-    if os.name == "nt":
-        try:
-            ttk.Style().theme_use("vista")
-        except tk.TclError:
-            pass
-        for fname in ("TkDefaultFont", "TkTextFont", "TkHeadingFont", "TkMenuFont"):
-            try:
-                tkfont.nametofont(fname).configure(family="Microsoft JhengHei UI", size=10)
-            except tk.TclError:
-                pass
+    ctk.set_appearance_mode("light")
+    ctk.set_default_color_theme("blue")
+    root = ctk.CTk()
     ScriptCheckerApp(root)
     root.mainloop()
     return 0
