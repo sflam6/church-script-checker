@@ -22,6 +22,8 @@ jobs:
           python-version: "3.12"
 
       - name: Run unit tests
+        env:
+          PYTHONUTF8: "1"
         run: python -m unittest discover -s tests -v
 
       - name: Install PyInstaller

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 from pathlib import Path
 import shutil
@@ -352,11 +354,13 @@ class TestDocxAndOdtIntegration(unittest.TestCase):
             td = Path(tmp)
             src = td / "講稿.docx"
             _build_minimal_docx(src, "<w:p><w:r><w:t>佢地好開心, 真係!</w:t></w:r></w:p>")
-            rc = cli_main([str(src), "--fix-punctuation", "--skip-verses", "--suffix=-chked"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = cli_main([str(src), "--fix-punctuation", "--skip-verses", "--suffix=-chked"])
             self.assertEqual(rc, 0)
             self.assertTrue((td / "講稿-chked.docx").exists())
 
-            rc2 = cli_main([str(src), "--fix-punctuation", "--skip-verses", "--suffix", "chked"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc2 = cli_main([str(src), "--fix-punctuation", "--skip-verses", "--suffix", "chked"])
             self.assertEqual(rc2, 0)
             self.assertTrue((td / "講稿-chked.docx").exists())
 
