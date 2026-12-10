@@ -20,6 +20,9 @@
 ## 使用方式
 
 ```bash
+# 圖形介面版（Windows 朋友可用，只限 .docx、固定 RCUV1 神版、輸出 *-chked.docx）
+python3 gui.py
+
 # 檢查單一檔案（輸出 劇本-approved.docx，帶 LibreOffice 批註）
 python3 script_check.py 劇本.docx
 
