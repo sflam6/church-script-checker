@@ -451,7 +451,7 @@ class TestDocxAndOdtIntegration(unittest.TestCase):
 
         try:
             import gui  # type: ignore[import-not-found]
-            ctx = mock.nullcontext()
+            ctx = contextlib.nullcontext()
         except ModuleNotFoundError as exc:
             if exc.name not in ("_tkinter", "customtkinter"):
                 raise
