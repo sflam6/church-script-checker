@@ -373,6 +373,72 @@ class TestDocxAndOdtIntegration(unittest.TestCase):
         self.assertEqual(gui.BIBLE_VERSION, "RCUV1")
         self.assertEqual(gui.OUTPUT_SUFFIX, "-chked")
 
+    def test_ms_word_ooxml_xmlns_ignorable_and_hyperlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            src = td / "word_strict.docx"
+            out = td / "word_strict-chked.docx"
+            content_types = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"""
+            root_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"""
+            doc_rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/>
+</Relationships>"""
+            doc_xml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document
+  xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+  xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"
+  xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"
+  xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing"
+  mc:Ignorable="w14 w15 wp14">
+  <w:body>
+    <w:p>
+      <w:hyperlink r:id="rId2"><w:r><w:t>佢地去左</w:t></w:r></w:hyperlink>
+      <w:r><w:t>教會!</w:t></w:r>
+    </w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>"""
+            with zipfile.ZipFile(src, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("[Content_Types].xml", content_types)
+                zf.writestr("_rels/.rels", root_rels)
+                zf.writestr("word/_rels/document.xml.rels", doc_rels)
+                zf.writestr("word/document.xml", doc_xml)
+
+            rep = process_file(
+                input_path=src,
+                output_path=out,
+                cantonese_checker=CantoneseChecker(),
+                rcuv_client=None,
+                check_punct=True,
+                fix_punctuation=True,
+                author="Test",
+            )
+            self.assertEqual(rep.cantonese_fixed_count, 2)
+            with zipfile.ZipFile(out, "r") as zf:
+                out_doc = zf.read("word/document.xml").decode("utf-8")
+                # All Ignorable prefixes must stay declared on <w:document>
+                self.assertIn('xmlns:w14="', out_doc)
+                self.assertIn('xmlns:w15="', out_doc)
+                self.assertIn('xmlns:wp14="', out_doc)
+                self.assertIn('standalone="yes"', out_doc)
+                root = ET.fromstring(out_doc)
+                # Comment markers must never be placed inside <w:hyperlink>
+                for hl in root.findall(f".//{W}hyperlink"):
+                    self.assertEqual(hl.findall(f".//{W}commentRangeStart"), [])
+                    self.assertEqual(hl.findall(f".//{W}commentRangeEnd"), [])
+                    self.assertEqual(hl.findall(f".//{W}commentReference"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

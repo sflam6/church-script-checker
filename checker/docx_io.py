@@ -55,10 +55,36 @@ class _Piece:
     anchor_elem: ET.Element
 
 
+def _extract_root_xmlns(xml_bytes: bytes) -> dict[str, str]:
+    """Capture all xmlns:prefix declarations from the root element so mc:Ignorable stays valid."""
+    head = xml_bytes[:8192].decode("utf-8", errors="ignore")
+    m_root = re.search(r"<[A-Za-z0-9_.:-]+\b([^>]*)>", head, re.DOTALL)
+    if not m_root:
+        return {}
+    return dict(re.findall(r'xmlns:([A-Za-z0-9_.-]+)="([^"]+)"', m_root.group(1)))
+
+
+def _serialize_ooxml(root: ET.Element, root_xmlns: Optional[dict[str, str]] = None) -> bytes:
+    """Serialize OOXML with standalone='yes' and preserved root xmlns:* declarations."""
+    body = ET.tostring(root, encoding="unicode")
+    if root_xmlns:
+        m_open = re.match(r"^(<[A-Za-z0-9_.:-]+)([^>]*)(/?>)", body, re.DOTALL)
+        if m_open:
+            attrs = m_open.group(2)
+            missing = [
+                f' xmlns:{prefix}="{uri}"'
+                for prefix, uri in root_xmlns.items()
+                if f"xmlns:{prefix}=" not in attrs
+            ]
+            if missing:
+                body = f"{m_open.group(1)}{attrs}{''.join(missing)}{m_open.group(3)}{body[m_open.end():]}"
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + body).encode("utf-8")
+
+
 def _register_namespaces_from_bytes(xml_bytes: bytes, default_ns: Optional[str] = None) -> None:
     for prefix, uri in _COMMON_OOXML_NS.items():
         ET.register_namespace(prefix, uri)
-    header = xml_bytes[:4096].decode("utf-8", errors="ignore")
+    header = xml_bytes[:8192].decode("utf-8", errors="ignore")
     for prefix, uri in re.findall(r'xmlns:([A-Za-z0-9_.-]+)="([^"]+)"', header):
         ET.register_namespace(prefix, uri)
     if default_ns is not None:
@@ -132,15 +158,13 @@ def _collect_pieces(p_elem: ET.Element) -> tuple[str, list[_Piece]]:
                         pieces.append(_Piece(container, child, sub, "br", pos, pos + 1, "\n", ap, ae))
                         buf.append("\n")
                         pos += 1
-            elif tag == f"{W}ins":
-                # Anchor comments around the <w:ins> wrapper inside <w:p>
-                walk_run_container(child, anchor_parent=container, anchor_elem=child)
-            elif tag in (f"{W}hyperlink", f"{W}smartTag"):
-                walk_run_container(child, anchor_parent=anchor_parent, anchor_elem=anchor_elem)
+            elif tag in (f"{W}ins", f"{W}hyperlink", f"{W}smartTag"):
+                # Anchor comments around the wrapper inside <w:p> so markers never sit inside <w:hyperlink>/<w:ins>
+                walk_run_container(child, anchor_parent=ap, anchor_elem=ae)
             elif tag == f"{W}sdt":
                 sdt_content = child.find(f"{W}sdtContent")
                 if sdt_content is not None:
-                    walk_run_container(sdt_content, anchor_parent=anchor_parent, anchor_elem=anchor_elem)
+                    walk_run_container(sdt_content, anchor_parent=ap, anchor_elem=ae)
             # Ignore <w:del>, <w:pPr>, comment markers, bookmarks, etc.
 
     walk_run_container(p_elem)
@@ -268,7 +292,10 @@ def _apply_fixes_to_paragraph(
     # Apply right-to-left and refresh pieces each step so shared/split runs stay valid
     for fix in sorted(fixes, key=lambda f: f.start, reverse=True):
         _, pieces = _collect_pieces(p_elem)
-        overlapping = [pc for pc in pieces if pc.kind == "t" and pc.end > fix.start and pc.start < fix.end]
+        overlapping = [
+            pc for pc in pieces
+            if pc.kind == "t" and pc.end > fix.start and pc.start < fix.end and pc.parent.tag != f"{W}ins"
+        ]
         if not overlapping:
             continue
         if len(overlapping) == 1:
@@ -398,6 +425,7 @@ def _insert_comment_markers(
     p_elem: ET.Element,
     para_issues: list[Issue],
     start_comment_id: int,
+    has_comment_ref_style: bool = True,
 ) -> list[tuple[int, str]]:
     """Anchor commentRangeStart/End/Reference in <w:p> and return [(id, comment_text)]."""
     if not para_issues:
@@ -426,8 +454,9 @@ def _insert_comment_markers(
         start_marker = ET.Element(f"{W}commentRangeStart", {f"{W}id": str(comment_id)})
         end_marker = ET.Element(f"{W}commentRangeEnd", {f"{W}id": str(comment_id)})
         ref_run = ET.Element(f"{W}r")
-        rpr = ET.SubElement(ref_run, f"{W}rPr")
-        ET.SubElement(rpr, f"{W}rStyle", {f"{W}val": "CommentReference"})
+        if has_comment_ref_style:
+            rpr = ET.SubElement(ref_run, f"{W}rPr")
+            ET.SubElement(rpr, f"{W}rStyle", {f"{W}val": "CommentReference"})
         ET.SubElement(ref_run, f"{W}commentReference", {f"{W}id": str(comment_id)})
 
         if target_pieces:
@@ -465,41 +494,50 @@ def apply_docx_fixes_and_comments(
         entries = {name: zin.read(name) for name in zin.namelist()}
 
     doc_bytes = entries["word/document.xml"]
+    doc_xmlns = _extract_root_xmlns(doc_bytes)
     _register_namespaces_from_bytes(doc_bytes)
     doc_root = ET.fromstring(doc_bytes)
     p_items = _iter_body_paragraphs(doc_root)
 
+    styles_bytes = entries.get("word/styles.xml", b"")
+    has_comment_ref_style = b'styleId="CommentReference"' in styles_bytes or b"styleId='CommentReference'" in styles_bytes
+
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # 1. Apply punctuation fixes as Track Changes if provided
+    # Gather all existing w:id values across revisions and comments to avoid ID collisions in MS Word
+    all_existing_ids: list[int] = []
+    for tag in (f"{W}del", f"{W}ins", f"{W}commentRangeStart", f"{W}commentRangeEnd", f"{W}commentReference"):
+        for el in doc_root.findall(f".//{tag}"):
+            raw_id = el.get(f"{W}id") or ""
+            if raw_id.isdigit():
+                all_existing_ids.append(int(raw_id))
+
+    # 1. Apply fixes as Track Changes if provided
     if fixes_by_para:
-        existing_rev_ids = [
-            int(el.get(f"{W}id", "0"))
-            for tag in (f"{W}del", f"{W}ins")
-            for el in doc_root.findall(f".//{tag}")
-            if (el.get(f"{W}id") or "").isdigit()
-        ]
-        next_rev_id = (max(existing_rev_ids) + 1) if existing_rev_ids else 1000
+        next_rev_id = (max(all_existing_ids) + 1) if all_existing_ids else 1000
         for idx, (p_elem, _) in enumerate(p_items):
             if idx in fixes_by_para:
                 count, next_rev_id = _apply_fixes_to_paragraph(
                     p_elem, fixes_by_para[idx], next_rev_id, author, now_iso
                 )
                 fixes_applied += count
+        all_existing_ids.append(next_rev_id - 1)
 
     # 2. Load or initialize word/comments.xml
+    comments_xmlns: Optional[dict[str, str]] = None
     if "word/comments.xml" in entries:
-        _register_namespaces_from_bytes(entries["word/comments.xml"])
-        comments_root = ET.fromstring(entries["word/comments.xml"])
+        comments_bytes = entries["word/comments.xml"]
+        comments_xmlns = _extract_root_xmlns(comments_bytes)
+        _register_namespaces_from_bytes(comments_bytes)
+        comments_root = ET.fromstring(comments_bytes)
     else:
         comments_root = ET.Element(f"{W}comments")
 
-    existing_ids = [
-        int(c.get(f"{W}id", "-1"))
-        for c in comments_root.findall(f"{W}comment")
-        if (c.get(f"{W}id") or "").isdigit()
-    ]
-    next_id = (max(existing_ids) + 1) if existing_ids else 1
+    for c in comments_root.findall(f"{W}comment"):
+        raw_id = c.get(f"{W}id") or ""
+        if raw_id.isdigit():
+            all_existing_ids.append(int(raw_id))
+    next_id = (max(all_existing_ids) + 1) if all_existing_ids else 1
 
     # 3. Group issues by paragraph and insert comment markers
     issues_by_para: dict[int, list[Issue]] = {}
@@ -510,7 +548,9 @@ def apply_docx_fixes_and_comments(
     for p_idx, p_issues in sorted(issues_by_para.items()):
         if 0 <= p_idx < len(p_items):
             p_elem, _ = p_items[p_idx]
-            created = _insert_comment_markers(p_elem, p_issues, next_id)
+            created = _insert_comment_markers(
+                p_elem, p_issues, next_id, has_comment_ref_style=has_comment_ref_style
+            )
             if created:
                 new_comments.extend(created)
                 next_id = created[-1][0] + 1
@@ -532,13 +572,16 @@ def apply_docx_fixes_and_comments(
             ct = ET.SubElement(cr, f"{W}t")
             _set_t_text(ct, line)
 
-    # Serialize word/document.xml and word/comments.xml
+    # Serialize word/document.xml and word/comments.xml with preserved root xmlns declarations
     _register_namespaces_from_bytes(doc_bytes)
-    entries["word/document.xml"] = ET.tostring(doc_root, encoding="utf-8", xml_declaration=True)
+    entries["word/document.xml"] = _serialize_ooxml(doc_root, doc_xmlns)
 
     if new_comments or "word/comments.xml" in entries:
-        _register_namespaces_from_bytes(doc_bytes)
-        entries["word/comments.xml"] = ET.tostring(comments_root, encoding="utf-8", xml_declaration=True)
+        if "word/comments.xml" in entries:
+            _register_namespaces_from_bytes(entries["word/comments.xml"])
+        else:
+            _register_namespaces_from_bytes(doc_bytes)
+        entries["word/comments.xml"] = _serialize_ooxml(comments_root, comments_xmlns)
 
         # Ensure relationship in word/_rels/document.xml.rels
         rels_path = "word/_rels/document.xml.rels"
@@ -567,7 +610,7 @@ def apply_docx_fixes_and_comments(
                         "Target": "comments.xml",
                     },
                 )
-                entries[rels_path] = ET.tostring(rels_root, encoding="utf-8", xml_declaration=True)
+                entries[rels_path] = _serialize_ooxml(rels_root)
 
         # Ensure Override in [Content_Types].xml
         ct_path = "[Content_Types].xml"
@@ -587,7 +630,7 @@ def apply_docx_fixes_and_comments(
                         "ContentType": COMMENTS_CT,
                     },
                 )
-                entries[ct_path] = ET.tostring(ct_root, encoding="utf-8", xml_declaration=True)
+                entries[ct_path] = _serialize_ooxml(ct_root)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:

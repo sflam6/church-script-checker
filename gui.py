@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import filedialog, font as tkfont, messagebox, scrolledtext, ttk
 from typing import Optional
 
 from checker.cantonese import CantoneseChecker
@@ -47,14 +47,44 @@ def collect_docx_from_folder(folder: Path) -> list[Path]:
     return files
 
 
+def _enable_windows_hidpi() -> None:
+    """Enable Per-Monitor / System DPI awareness on Windows so the GUI is crisp on HiDPI screens."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        try:
+            user32 = ctypes.windll.user32
+            user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+            if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                return
+        except Exception:
+            pass
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            return
+        except Exception:
+            pass
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
 class ScriptCheckerApp:
     """Tkinter GUI tailored for Windows co-workers (.docx only, RCUV1, *-chked.docx)."""
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("教會講稿檢查工具（和合本修訂版・神版）")
-        self.root.geometry("760x580")
-        self.root.minsize(640, 480)
+        scale = 1.0
+        if os.name == "nt":
+            try:
+                scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
+            except Exception:
+                scale = 1.0
+        self.root.geometry(f"{int(780 * scale)}x{int(600 * scale)}")
+        self.root.minsize(int(640 * scale), int(480 * scale))
 
         self.selected_files: list[Path] = []
         self.last_output: Optional[Path] = None
@@ -138,7 +168,11 @@ class ScriptCheckerApp:
         log_frame = ttk.LabelFrame(self.root, text="3. 檢查結果", padding=8)
         log_frame.pack(fill="both", expand=True, **pad)
 
-        self.log_box = scrolledtext.ScrolledText(log_frame, wrap="word", font=("Consolas", 10) if os.name == "nt" else None)
+        self.log_box = scrolledtext.ScrolledText(
+            log_frame,
+            wrap="word",
+            font=("Microsoft JhengHei UI", 10) if os.name == "nt" else None,
+        )
         self.log_box.pack(fill="both", expand=True)
         self.log_box.configure(state="disabled")
 
@@ -286,12 +320,18 @@ class ScriptCheckerApp:
 
 
 def main() -> int:
+    _enable_windows_hidpi()
     root = tk.Tk()
     if os.name == "nt":
         try:
             ttk.Style().theme_use("vista")
         except tk.TclError:
             pass
+        for fname in ("TkDefaultFont", "TkTextFont", "TkHeadingFont", "TkMenuFont"):
+            try:
+                tkfont.nametofont(fname).configure(family="Microsoft JhengHei UI", size=10)
+            except tk.TclError:
+                pass
     ScriptCheckerApp(root)
     root.mainloop()
     return 0
