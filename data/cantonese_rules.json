@@ -1,0 +1,225 @@
+{
+  "description": "香港粵語教會文稿常見錯別字與正字規則（可自行增刪）",
+  "rules": [
+    {
+      "id": "cantonese_dei",
+      "type": "regex",
+      "pattern": "(佢|你|我|人)地(?![方圖球址面鐵板球點震下上主獄步])",
+      "replace_group": 0,
+      "suggest_template": "{g1}哋",
+      "message": "複數人稱代名詞粵語正字應為「{g1}哋」，而非「{match}」。",
+      "severity": "error"
+    },
+    {
+      "id": "cantonese_ge_gei",
+      "type": "regex",
+      "pattern": "(?<=[我你佢神主誰邊點咁好真新舊靚大細多少係冇有咩乜呢嗰果])既(?![然定往得成而使或要不非已無有知明信蒙受])",
+      "suggest": "嘅",
+      "message": "疑似粵語助詞「嘅」誤寫為「既」（若為「既然／既定」等書面語詞彙可忽略）。",
+      "severity": "warning",
+      "whitelist_contains": [
+        "既然", "既定", "既往", "既得", "既成", "既而", "既使", "既或",
+        "既要", "既不", "既非", "既已", "既無", "既有", "既知", "既明",
+        "既信", "既蒙", "既受", "一如既往"
+      ]
+    },
+    {
+      "id": "cantonese_hai_typo",
+      "type": "regex",
+      "pattern": "(我|你|佢|唔|都|就|好|真|定|係|總|原來|其實)系(?!統|列|數)|系(咪|唔系|呀|啦|囉|喎|咩|嘅)",
+      "suggest_rule": "replace_系_with_係",
+      "message": "粵語判斷詞「係」疑誤寫為簡化／同音字「系」。",
+      "severity": "error"
+    },
+    {
+      "id": "cantonese_hai_vs_hai2_location",
+      "type": "regex",
+      "pattern": "係(邊度|屋企|教會|呢度|嗰度|果度|度[做等行坐企睇聽講寫諗玩]|入面|裡面|出面|上面|下面|心裡面|心入面)",
+      "suggest_rule": "replace_係_with_喺",
+      "message": "表示位置或正在進行（「在」）時，粵語正字應為「喺」，而非「係」。",
+      "severity": "warning"
+    },
+    {
+      "id": "cantonese_zo",
+      "type": "regex",
+      "pattern": "(做|去|返|翻|番|嚟|來|講|睇|聽|買|食|寫|變|完|過|走|死|生|信|多|少|好|大|細|忘記|記得|開始|出現|發生|決定|預備|準備|經歷|明白|知道|收到|見到|遇到|搵到|揾到|拎|攞|畀|比|放|放低|帶|等|諗|問|答|笑|喊|醒|瞓|訓|開|關|熄|著|落|上|入|出|起|停|留|換|改|加|減|升|跌)左(?![右邊手面方近轉傾派鄰])",
+      "suggest_rule": "replace_左_with_咗",
+      "message": "粵語完成貌助詞應為「咗」，疑誤寫為「左」。",
+      "severity": "error",
+      "whitelist_contains": [
+        "左右", "左手", "左邊", "左面", "左方", "左近", "左轉", "向左", "往左", "左鄰", "左腳", "左眼", "左耳"
+      ]
+    },
+    {
+      "id": "cantonese_ye",
+      "type": "regex",
+      "pattern": "(啲|d|D|咩|乜|有|冇|好|新|舊|食|買|做|講|睇|搵|揾|寫|拎|攞|送|執|學|記|帶|留|搞|整)野",
+      "suggest_rule": "replace_野_with_嘢",
+      "message": "粵語指稱事物應為「嘢」，疑誤寫為「野」。",
+      "severity": "error",
+      "whitelist_contains": [
+        "野外", "野心", "野蠻", "野獸", "視野", "曠野", "田野", "野生", "在野", "野餐", "野火", "野花", "野草", "野人", "荒野"
+      ]
+    },
+    {
+      "id": "cantonese_gam",
+      "type": "regex",
+      "pattern": "甘(樣|多|少|好|大|細|耐|遲|早|快|慢|開心|貴|平|遠|近|勁|叻|蠢|慘|驚|痛|攰|眼瞓|肚餓|口渴|講|做|行|睇|諗|信|愛)|(就|係|點解|做咩|點會)甘",
+      "suggest_rule": "replace_甘_with_咁",
+      "message": "粵語「咁」（如此／這般）疑誤寫為「甘」。",
+      "severity": "error",
+      "whitelist_contains": [
+        "甘心", "甘願", "甘甜", "甘苦", "甘露", "甘拜", "不甘", "同甘", "甘美", "甘泉"
+      ]
+    },
+    {
+      "id": "cantonese_go",
+      "type": "regex",
+      "pattern": "果(個|啲|d|D|陣|時|日|晚|朝|年|月|度|邊|間|位|句|件|隻|張|本|條|班|堆|排|套|份|場|次|單|種|一)",
+      "suggest_rule": "replace_果_with_嗰",
+      "message": "粵語遠指代詞「嗰」疑誤寫為「果」。",
+      "severity": "error",
+      "whitelist_contains": [
+        "如果", "結果", "水果", "果實", "果子", "果效", "果真", "果然", "後果", "因果", "成果", "蘋果", "果汁", "糖果", "果園", "果樹"
+      ]
+    },
+    {
+      "id": "cantonese_d_letter",
+      "type": "regex",
+      "pattern": "(呢|嗰|果|一|多|少|好|快|慢|大|細|早|遲|近|遠|平|貴|新|舊|有|冇|某|邊|嗰|咁)[dD](?![A-Za-z0-9])",
+      "suggest_rule": "replace_d_with_啲",
+      "message": "粵語量詞／助詞建議寫成漢字「啲」，避免夾雜英文字母「d」。",
+      "severity": "warning"
+    },
+    {
+      "id": "cantonese_ngaam",
+      "type": "regex",
+      "pattern": "(唔|好|啱|岩|真係|完全|啱啱|好唔)岩|岩(唔岩|岩|數|用|聽|睇|心水|時間|位|晒|曬)|O岩|o岩",
+      "suggest_rule": "replace_ngaam",
+      "message": "粵語「啱」（對／適合／剛剛）疑誤寫為「岩」或「O岩」。",
+      "severity": "error",
+      "whitelist_contains": [
+        "岩石", "山岩", "岩漿", "熔岩", "岩洞", "攀岩"
+      ]
+    },
+    {
+      "id": "cantonese_gaa",
+      "type": "regex",
+      "pattern": "(係|唔係|咁|點解|好|真|咩嚟|咩黎|邊有|邊度|点會|點會)(架|嫁|嘎)(?=[？?！!。，,」』\\s]|$)",
+      "suggest_rule": "replace_tail_with_㗎",
+      "message": "句末語氣助詞粵語正字應為「㗎」。",
+      "severity": "warning"
+    },
+    {
+      "id": "cantonese_saai",
+      "type": "regex",
+      "pattern": "(做|去|食|飲|買|賣|用|洗|執|寫|講|睇|聽|諗|忘記|記得|走|飛|搬|拆|掉|冇|無|全|多謝|唔該|搞掂|準備|預備|完成|明白|知道|信|愛|畀|比|交|拎|攞)哂",
+      "suggest_rule": "replace_哂_with_晒",
+      "message": "表示「全部／完全」的粵語助詞標準寫法為「晒」，而非「哂」。",
+      "severity": "warning"
+    },
+    {
+      "id": "cantonese_faan",
+      "type": "regex",
+      "pattern": "番(屋企|工|學|教會|崇拜|團契|小組|嚟|來|去|轉頭)|([做講寫睇聽買帶拎攞畀比交執轉改行行過行入行出開關])番(?![茄號外邦])",
+      "suggest_rule": "replace_番_with_返",
+      "message": "表示「回／歸／恢復」時正字應為「返」，疑誤寫為「番」。",
+      "severity": "warning",
+      "whitelist_contains": [
+        "一番", "幾番", "連番", "番號", "番茄", "番邦", "番薯", "輪番"
+      ]
+    },
+    {
+      "id": "cantonese_fan",
+      "type": "regex",
+      "pattern": "訓(覺|著|着|低|醒|唔著|唔着|得著|得着)|(早|晏|唔夠|想|去)訓",
+      "suggest_rule": "replace_訓_with_瞓",
+      "message": "粵語「瞓」（睡覺／躺下）疑誤寫為「訓」。",
+      "severity": "error",
+      "whitelist_contains": [
+        "訓練", "教訓", "培訓", "訓示", "訓話", "校訓", "家訓", "遺訓"
+      ]
+    },
+    {
+      "id": "cantonese_bei",
+      "type": "regex",
+      "pattern": "(?<![腓立亞對相無可與類評攀])比(我|你|佢|我哋|你哋|佢哋|人|大家|神|主|耶穌|教會|返|番|錢|機會|時間|心機|意見|面子|人睇|有需要)|([送交寫講帶派留分借賣還輸贏])比(?=[我你佢人神主])",
+      "suggest_rule": "replace_比_with_畀",
+      "message": "若表示「給予／讓／被」，粵語正字建議用「畀」（如作「比較」解請忽略）。",
+      "severity": "info",
+      "whitelist_contains": [
+        "比較", "比例", "比賽", "比喻", "無比", "對比", "相比", "比對", "比拼", "比上不足", "比比皆是", "比分", "比率", "腓立比", "比利時", "埃塞俄比亞"
+      ]
+    },
+    {
+      "id": "cantonese_wan",
+      "type": "regex",
+      "pattern": "揾",
+      "suggest": "搵",
+      "message": "香港通用粵語正字為「搵」（提手旁「揾」為異體字，建議統一作「搵」）。",
+      "severity": "info"
+    },
+    {
+      "id": "cantonese_lai",
+      "type": "regex",
+      "pattern": "(返|番|過|出|入|上|落|起|行|跑|帶|拎|攞|傳|睇|聽|講|做|邊度|點解|咩|乜)黎(?![明巴嫩明])",
+      "suggest_rule": "replace_黎_with_嚟",
+      "message": "粵語助詞／趨向動詞正字為「嚟」，可考慮將「黎」統一作「嚟」。",
+      "severity": "info",
+      "whitelist_contains": [
+        "黎明", "黎巴嫩", "黎民"
+      ]
+    },
+    {
+      "id": "cantonese_zungyi",
+      "type": "regex",
+      "pattern": "(?<!當)中意(?!義)",
+      "suggest": "鍾意",
+      "message": "「喜歡」的粵語正字應為「鍾意」，而非「中意」。",
+      "severity": "warning",
+      "whitelist_contains": [
+        "當中意義", "其中意義", "暗中意味", "文中意思"
+      ]
+    },
+    {
+      "id": "cantonese_kinggai",
+      "type": "exact",
+      "match": "傾計",
+      "suggest": "傾偈",
+      "message": "「聊天」的粵語正字應為「傾偈」，而非「傾計」。",
+      "severity": "warning"
+    },
+    {
+      "id": "cantonese_ni_lei",
+      "type": "regex",
+      "pattern": "哩(個|啲|d|D|度|邊|間|位|陣|排|幾|樣|件|句|隻|張|本|條|班|份|套|場|次|種)",
+      "suggest_rule": "replace_哩_with_呢",
+      "message": "香港教會文稿普遍統一寫作「呢」（如「呢個」「呢度」），而非「哩」。",
+      "severity": "info"
+    },
+    {
+      "id": "cantonese_lo_ok",
+      "type": "regex",
+      "pattern": "(係|好|走|返去|算|得|明白|知道|睇開|放低)咯(?=[？?！!。，,」』\\s]|$)",
+      "suggest_rule": "replace_咯_with_囉",
+      "message": "粵語語氣助詞通常統一寫作「囉」，而非「咯」。",
+      "severity": "info"
+    },
+    {
+      "id": "cantonese_e_go",
+      "type": "regex",
+      "pattern": "(?<![A-Za-z0-9])[Ee](個|啲|邊|度|樣|套|份|種|次)",
+      "suggest_template": "呢{g1}",
+      "message": "粵語近指代詞建議寫成漢字「呢{g1}」，避免以英文字母「E」代字。",
+      "severity": "warning"
+    },
+    {
+      "id": "typo_kwan_ging",
+      "type": "exact",
+      "match": "困景",
+      "suggest": "困境",
+      "message": "疑為錯別字：「困境」，而非「困景」。",
+      "severity": "error"
+    }
+  ]
+}
